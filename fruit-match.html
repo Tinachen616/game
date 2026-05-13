@@ -1,0 +1,909 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>水果消消乐</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: linear-gradient(135deg, #1a0533 0%, #0d1b2a 50%, #0a2a1a 100%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100vh;
+    font-family: 'Segoe UI', 'Helvetica Neue', sans-serif;
+    color: #e0e0e0;
+    overflow: hidden;
+    user-select: none;
+  }
+  #header {
+    display: flex;
+    gap: 40px;
+    margin-bottom: 16px;
+    align-items: center;
+  }
+  .stat {
+    text-align: center;
+  }
+  .stat-label { font-size: 11px; color: #888; text-transform: uppercase; letter-spacing: 1px; }
+  .stat-value { font-size: 28px; font-weight: bold; }
+  #score-val { color: #f0c040; }
+  #level-val { color: #5bc0de; }
+  #moves-val { color: #53d769; }
+  #target-val { color: #e94560; }
+  #board-wrapper {
+    position: relative;
+    border-radius: 12px;
+    padding: 6px;
+    background: rgba(255,255,255,0.03);
+    border: 1px solid rgba(255,255,255,0.06);
+    box-shadow: 0 0 60px rgba(240,192,64,0.08);
+  }
+  canvas {
+    display: block;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  #message {
+    margin-top: 14px;
+    font-size: 15px;
+    height: 24px;
+    color: #f0c040;
+    text-align: center;
+  }
+  #controls {
+    margin-top: 8px;
+    font-size: 12px;
+    color: #555;
+  }
+  #overlay {
+    display: none;
+    position: fixed;
+    top: 0; left: 0; right: 0; bottom: 0;
+    background: rgba(0,0,0,0.7);
+    z-index: 10;
+    align-items: center;
+    justify-content: center;
+    flex-direction: column;
+    cursor: pointer;
+  }
+  #overlay.show { display: flex; }
+  #overlay h2 {
+    font-size: 44px;
+    margin-bottom: 10px;
+  }
+  #overlay .win h2 { color: #f0c040; text-shadow: 0 0 30px rgba(240,192,64,0.5); }
+  #overlay .lose h2 { color: #e94560; text-shadow: 0 0 30px rgba(233,69,96,0.5); }
+  #overlay p { color: #aaa; font-size: 15px; margin-bottom: 6px; }
+  #overlay .sub { font-size: 13px; color: #666; }
+  #combo-popup {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%) scale(0);
+    font-size: 36px;
+    font-weight: bold;
+    color: #f0c040;
+    text-shadow: 0 0 20px rgba(240,192,64,0.6);
+    pointer-events: none;
+    transition: transform 0.3s ease-out, opacity 0.3s;
+    opacity: 0;
+    z-index: 5;
+  }
+  #combo-popup.show {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 1;
+  }
+</style>
+</head>
+<body>
+
+<div id="header">
+  <div class="stat">
+    <div class="stat-label">分数</div>
+    <div class="stat-value" id="score-val">0</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">等级</div>
+    <div class="stat-value" id="level-val">1</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">步数</div>
+    <div class="stat-value" id="moves-val">30</div>
+  </div>
+  <div class="stat">
+    <div class="stat-label">目标</div>
+    <div class="stat-value" id="target-val">1000</div>
+  </div>
+</div>
+
+<div id="board-wrapper">
+  <canvas id="board" width="480" height="480"></canvas>
+</div>
+
+<div id="message">拖拽或点击两个相邻水果交换</div>
+<div id="controls">点击交换 · R 重开</div>
+<div id="combo-popup"></div>
+
+<div id="overlay" onclick="init()">
+  <div id="overlay-content">
+    <h2 id="overlay-title"></h2>
+    <p id="overlay-sub"></p>
+    <p class="sub">点击任意位置重新开始</p>
+  </div>
+</div>
+
+<script>
+var audioCtx = null;
+function getAudioCtx() {
+  if (!audioCtx) {
+    try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch(e) {}
+  }
+  return audioCtx;
+}
+
+function playTone(freq, duration, type, vol) {
+  var ac = getAudioCtx();
+  if (!ac) return;
+  var osc = ac.createOscillator();
+  var gain = ac.createGain();
+  osc.type = type || 'sine';
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(vol || 0.15, ac.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + duration);
+  osc.connect(gain);
+  gain.connect(ac.destination);
+  osc.start(ac.currentTime);
+  osc.stop(ac.currentTime + duration);
+}
+
+function playMatchSound(comboLevel) {
+  var baseFreq = 523;
+  var freq = baseFreq * Math.pow(1.12, Math.min(comboLevel, 6));
+  playTone(freq, 0.15, 'sine', 0.12);
+  setTimeout(function() { playTone(freq * 1.25, 0.12, 'sine', 0.1); }, 60);
+}
+
+function playSwapSound() {
+  playTone(330, 0.08, 'triangle', 0.1);
+}
+
+function playFailSound() {
+  playTone(200, 0.15, 'sawtooth', 0.06);
+  setTimeout(function() { playTone(160, 0.2, 'sawtooth', 0.05); }, 100);
+}
+
+function playWinSound() {
+  var notes = [523, 659, 784, 1047];
+  for (var i = 0; i < notes.length; i++) {
+    (function(n, delay) {
+      setTimeout(function() { playTone(n, 0.25, 'sine', 0.12); }, delay);
+    })(notes[i], i * 120);
+  }
+}
+
+function playLoseSound() {
+  var notes = [392, 330, 262, 196];
+  for (var i = 0; i < notes.length; i++) {
+    (function(n, delay) {
+      setTimeout(function() { playTone(n, 0.3, 'sine', 0.1); }, delay);
+    })(notes[i], i * 150);
+  }
+}
+
+var canvas = document.getElementById('board');
+var ctx = canvas.getContext('2d');
+var overlay = document.getElementById('overlay');
+var overlayTitle = document.getElementById('overlay-title');
+var overlaySub = document.getElementById('overlay-sub');
+var comboPopup = document.getElementById('combo-popup');
+
+var COLS = 8, ROWS = 8, CELL = 60;
+
+var FRUIT_COLORS = [
+  { name: '苹果', color: '#e94560', bg: '#ff6b81', dark: '#b8243a' },
+  { name: '橙子', color: '#ff8c42', bg: '#ffaa66', dark: '#cc6a20' },
+  { name: '柠檬', color: '#f0e040', bg: '#f8f080', dark: '#c8b820' },
+  { name: '葡萄', color: '#8b5cf6', bg: '#a78bfa', dark: '#6d3cc4' },
+  { name: '蓝莓', color: '#4d8dff', bg: '#7aadff', dark: '#2a60cc' },
+  { name: '草莓', color: '#f472b6', bg: '#f9a8d4', dark: '#c2468e' },
+  { name: '猕猴桃', color: '#53d769', bg: '#80e890', dark: '#30a848' }
+];
+
+var LEVEL_CONFIG = [
+  { target: 1000,  moves: 30, types: 5 },
+  { target: 2000,  moves: 28, types: 5 },
+  { target: 3500,  moves: 26, types: 6 },
+  { target: 5000,  moves: 25, types: 6 },
+  { target: 7000,  moves: 22, types: 7 },
+  { target: 10000, moves: 20, types: 7 }
+];
+
+var board, selected, animating, score, moves, level, target, combo;
+var particles, floatingTexts;
+var swapAnim, fallAnims, removeAnims;
+var fruitTypes;
+
+function drawFruitShape(cx, cy, r, idx) {
+  var f = FRUIT_COLORS[idx];
+  ctx.save();
+
+  ctx.shadowColor = f.dark;
+  ctx.shadowBlur = 4;
+  ctx.shadowOffsetY = 2;
+
+  var g = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.3, r * 0.1, cx, cy, r);
+  g.addColorStop(0, f.bg);
+  g.addColorStop(0.6, f.color);
+  g.addColorStop(1, f.dark);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.shadowColor = 'transparent';
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  var hg = ctx.createRadialGradient(cx - r * 0.3, cy - r * 0.35, 0, cx - r * 0.3, cy - r * 0.35, r * 0.6);
+  hg.addColorStop(0, 'rgba(255,255,255,0.45)');
+  hg.addColorStop(0.5, 'rgba(255,255,255,0.12)');
+  hg.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = hg;
+  ctx.beginPath();
+  ctx.arc(cx - r * 0.2, cy - r * 0.25, r * 0.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(255,255,255,0.55)';
+  ctx.beginPath();
+  ctx.arc(cx - r * 0.3, cy - r * 0.35, r * 0.1, 0, Math.PI * 2);
+  ctx.fill();
+
+  if (idx === 0) {
+    ctx.strokeStyle = '#5a3a1a';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx + r * 0.05, cy - r * 1.3);
+    ctx.stroke();
+    ctx.fillStyle = '#4a8c2a';
+    ctx.beginPath();
+    ctx.arc(cx + r * 0.22, cy - r * 1.1, r * 0.18, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (idx === 1) {
+    ctx.fillStyle = 'rgba(255,255,255,0.06)';
+    for (var i = 0; i < 16; i++) {
+      var a1 = Math.PI * 2 * i / 16;
+      var d1 = r * 0.5;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a1) * d1, cy + Math.sin(a1) * d1, r * 0.035, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#3a7a20';
+    ctx.beginPath();
+    ctx.arc(cx, cy - r * 0.85, r * 0.22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (idx === 2) {
+    ctx.fillStyle = 'rgba(255,255,200,0.15)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#8a8a20';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(cx + r * 0.8, cy);
+    ctx.lineTo(cx + r * 1.1, cy);
+    ctx.stroke();
+  }
+
+  if (idx === 3) {
+    ctx.fillStyle = 'rgba(200,160,255,0.3)';
+    var gpos = [[-0.3, -0.25], [0.2, -0.2], [-0.15, 0.2], [0.25, 0.15], [0.0, -0.05]];
+    for (var i = 0; i < gpos.length; i++) {
+      ctx.beginPath();
+      ctx.arc(cx + gpos[i][0] * r, cy + gpos[i][1] * r, r * 0.32, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+    for (var i = 0; i < gpos.length; i++) {
+      ctx.beginPath();
+      ctx.arc(cx + gpos[i][0] * r - r * 0.08, cy + gpos[i][1] * r - r * 0.1, r * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.strokeStyle = '#5a4020';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r * 0.9);
+    ctx.lineTo(cx, cy - r * 1.25);
+    ctx.stroke();
+  }
+
+  if (idx === 4) {
+    ctx.fillStyle = 'rgba(180,210,255,0.12)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.95, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#2a4a6a';
+    for (var i = 0; i < 5; i++) {
+      var a2 = Math.PI * 2 * i / 5 - Math.PI / 2;
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a2) * r * 0.2, cy - r * 0.75 + Math.sin(a2) * r * 0.2, r * 0.12, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  if (idx === 5) {
+    ctx.fillStyle = 'rgba(255,230,100,0.45)';
+    var sp = [[-0.2, -0.15], [0.2, -0.15], [-0.3, 0.2], [0.3, 0.2], [0, 0.1], [-0.1, 0.4], [0.1, 0.4]];
+    for (var i = 0; i < sp.length; i++) {
+      ctx.beginPath();
+      ctx.arc(cx + sp[i][0] * r, cy + sp[i][1] * r, r * 0.055, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#3a9a28';
+    ctx.beginPath();
+    ctx.arc(cx - r * 0.15, cy - r * 0.85, r * 0.16, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx + r * 0.15, cy - r * 0.88, r * 0.14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(cx, cy - r * 0.92, r * 0.12, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (idx === 6) {
+    ctx.fillStyle = '#7a6040';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+    var kg = ctx.createRadialGradient(cx, cy, r * 0.1, cx, cy, r * 0.85);
+    kg.addColorStop(0, '#c8f080');
+    kg.addColorStop(0.4, '#80c840');
+    kg.addColorStop(1, '#508820');
+    ctx.fillStyle = kg;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.85, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,240,0.6)';
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 0.15, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,255,230,0.2)';
+    ctx.lineWidth = r * 0.03;
+    for (var i = 0; i < 10; i++) {
+      var a3 = Math.PI * 2 * i / 10;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(a3) * r * 0.15, cy + Math.sin(a3) * r * 0.15);
+      ctx.lineTo(cx + Math.cos(a3) * r * 0.65, cy + Math.sin(a3) * r * 0.65);
+      ctx.stroke();
+    }
+    ctx.fillStyle = 'rgba(30,20,10,0.5)';
+    for (var i = 0; i < 16; i++) {
+      var a4 = Math.PI * 2 * i / 16 + 0.15;
+      var d2 = r * (0.38 + (i % 2) * 0.15);
+      ctx.beginPath();
+      ctx.arc(cx + Math.cos(a4) * d2, cy + Math.sin(a4) * d2, r * 0.035, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  ctx.restore();
+}
+
+function init() {
+  level = level && score >= target ? Math.min(level + 1, LEVEL_CONFIG.length) : (level || 1);
+  if (score === undefined || moves <= 0 || score < target) level = 1;
+  var cfg = LEVEL_CONFIG[Math.min(level - 1, LEVEL_CONFIG.length - 1)];
+  target = cfg.target;
+  moves = cfg.moves;
+  fruitTypes = cfg.types;
+  score = 0;
+  selected = null;
+  animating = false;
+  combo = 0;
+  particles = [];
+  floatingTexts = [];
+  swapAnim = null;
+  fallAnims = [];
+  removeAnims = [];
+  overlay.classList.remove('show');
+
+  do {
+    board = [];
+    for (var y = 0; y < ROWS; y++) {
+      board[y] = [];
+      for (var x = 0; x < COLS; x++) {
+        board[y][x] = Math.floor(Math.random() * fruitTypes);
+      }
+    }
+  } while (hasMatches() || !hasPossibleMoves());
+
+  updateStats();
+  requestAnimationFrame(gameLoop);
+}
+
+function updateStats() {
+  document.getElementById('score-val').textContent = score;
+  document.getElementById('level-val').textContent = level;
+  document.getElementById('moves-val').textContent = moves;
+  document.getElementById('target-val').textContent = target;
+}
+
+function hasMatches() {
+  for (var y = 0; y < ROWS; y++)
+    for (var x = 0; x < COLS; x++) {
+      if (x + 2 < COLS && board[y][x] === board[y][x+1] && board[y][x] === board[y][x+2]) return true;
+      if (y + 2 < ROWS && board[y][x] === board[y+1][x] && board[y][x] === board[y+2][x]) return true;
+    }
+  return false;
+}
+
+function findMatches() {
+  var matched = [];
+  for (var y = 0; y < ROWS; y++) {
+    matched[y] = [];
+    for (var x = 0; x < COLS; x++) matched[y][x] = false;
+  }
+
+  for (var y = 0; y < ROWS; y++) {
+    for (var x = 0; x < COLS - 2; x++) {
+      if (board[y][x] !== null && board[y][x] === board[y][x+1] && board[y][x] === board[y][x+2]) {
+        var len = 2;
+        while (x + len < COLS && board[y][x] === board[y][x+len]) len++;
+        for (var i = 0; i < len; i++) matched[y][x+i] = true;
+      }
+    }
+  }
+  for (var x = 0; x < COLS; x++) {
+    for (var y = 0; y < ROWS - 2; y++) {
+      if (board[y][x] !== null && board[y][x] === board[y+1][x] && board[y][x] === board[y+2][x]) {
+        var len = 2;
+        while (y + len < ROWS && board[y][x] === board[y+len][x]) len++;
+        for (var i = 0; i < len; i++) matched[y+i][x] = true;
+      }
+    }
+  }
+  return matched;
+}
+
+function hasPossibleMoves() {
+  for (var y = 0; y < ROWS; y++) {
+    for (var x = 0; x < COLS; x++) {
+      if (x + 1 < COLS) {
+        swap(x, y, x+1, y);
+        if (hasMatches()) { swap(x, y, x+1, y); return true; }
+        swap(x, y, x+1, y);
+      }
+      if (y + 1 < ROWS) {
+        swap(x, y, x, y+1);
+        if (hasMatches()) { swap(x, y, x, y+1); return true; }
+        swap(x, y, x, y+1);
+      }
+    }
+  }
+  return false;
+}
+
+function swap(x1, y1, x2, y2) {
+  var tmp = board[y1][x1];
+  board[y1][x1] = board[y2][x2];
+  board[y2][x2] = tmp;
+}
+
+function spawnParticles(x, y, fruitIdx, count) {
+  var c = FRUIT_COLORS[fruitIdx % FRUIT_COLORS.length].color;
+  for (var i = 0; i < count; i++) {
+    particles.push({
+      x: x * CELL + CELL / 2, y: y * CELL + CELL / 2,
+      vx: (Math.random() - 0.5) * 8,
+      vy: (Math.random() - 0.5) * 8 - 2,
+      life: 25 + Math.random() * 15,
+      maxLife: 40,
+      color: c,
+      size: 2 + Math.random() * 4
+    });
+  }
+}
+
+function addFloatingText(x, y, text, color) {
+  floatingTexts.push({
+    x: x * CELL + CELL / 2,
+    y: y * CELL + CELL / 2,
+    text: text, color: color,
+    life: 40,
+    maxLife: 40
+  });
+}
+
+function showCombo(c) {
+  if (c < 2) return;
+  var labels = ['', '', 'GOOD!', 'GREAT!', 'AWESOME!', 'AMAZING!', 'INCREDIBLE!'];
+  comboPopup.textContent = labels[Math.min(c, labels.length - 1)] || (c + 'x COMBO!');
+  comboPopup.classList.add('show');
+  setTimeout(function() { comboPopup.classList.remove('show'); }, 800);
+}
+
+function processMatches() {
+  animating = true;
+  combo = 0;
+  doMatchStep();
+}
+
+function doMatchStep() {
+  var matched = findMatches();
+  var count = 0;
+  for (var y = 0; y < ROWS; y++)
+    for (var x = 0; x < COLS; x++)
+      if (matched[y][x]) count++;
+
+  if (count === 0) {
+    if (!hasPossibleMoves()) shuffleBoard();
+    animating = false;
+    checkGameState();
+    return;
+  }
+
+  combo++;
+  playMatchSound(combo);
+  var points = count * 10 * combo;
+  score += points;
+
+  for (var y = 0; y < ROWS; y++)
+    for (var x = 0; x < COLS; x++)
+      if (matched[y][x]) spawnParticles(x, y, board[y][x], 8);
+
+  showCombo(combo);
+
+  // remove animation
+  removeAnims = [];
+  for (var y = 0; y < ROWS; y++)
+    for (var x = 0; x < COLS; x++)
+      if (matched[y][x])
+        removeAnims.push({ x: x, y: y, progress: 0, fruit: board[y][x] });
+
+  animateStep(function() {
+    var done = true;
+    for (var i = 0; i < removeAnims.length; i++) {
+      removeAnims[i].progress += 0.08;
+      if (removeAnims[i].progress < 1) done = false;
+    }
+    return done;
+  }, function() {
+    // clear matched
+    for (var y = 0; y < ROWS; y++)
+      for (var x = 0; x < COLS; x++)
+        if (matched[y][x]) board[y][x] = null;
+    removeAnims = [];
+
+    // fall
+    fallAnims = [];
+    for (var x = 0; x < COLS; x++) {
+      var emptyY = ROWS - 1;
+      for (var y = ROWS - 1; y >= 0; y--) {
+        if (board[y][x] !== null) {
+          if (y !== emptyY) {
+            fallAnims.push({ x: x, fromY: y, toY: emptyY, progress: 0, fruit: board[y][x] });
+            board[emptyY][x] = board[y][x];
+            board[y][x] = null;
+          }
+          emptyY--;
+        }
+      }
+      for (var y = emptyY; y >= 0; y--) {
+        var newFruit = Math.floor(Math.random() * fruitTypes);
+        board[y][x] = newFruit;
+        fallAnims.push({ x: x, fromY: y - (emptyY + 1), toY: y, progress: 0, fruit: newFruit });
+      }
+    }
+
+    animateStep(function() {
+      var done = true;
+      for (var i = 0; i < fallAnims.length; i++) {
+        fallAnims[i].progress += 0.06;
+        if (fallAnims[i].progress > 1) fallAnims[i].progress = 1;
+        else done = false;
+      }
+      return done;
+    }, function() {
+      fallAnims = [];
+      updateStats();
+      doMatchStep();
+    });
+  });
+}
+
+function animateStep(stepFn, doneFn) {
+  function tick() {
+    if (stepFn()) { doneFn(); return; }
+    setTimeout(function() { requestAnimationFrame(tick); }, 16);
+  }
+  requestAnimationFrame(tick);
+}
+
+function shuffleBoard() {
+  var cells = [];
+  for (var y = 0; y < ROWS; y++)
+    for (var x = 0; x < COLS; x++)
+      cells.push(board[y][x]);
+
+  do {
+    for (var i = cells.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1));
+      var tmp = cells[i]; cells[i] = cells[j]; cells[j] = tmp;
+    }
+    var idx = 0;
+    for (var y = 0; y < ROWS; y++)
+      for (var x = 0; x < COLS; x++)
+        board[y][x] = cells[idx++];
+  } while (!hasPossibleMoves() || hasMatches());
+
+  addFloatingText(3.5, 3.5, '已重新洗牌!', '#5bc0de');
+}
+
+function checkGameState() {
+  if (score >= target) {
+    playWinSound();
+    overlayTitle.textContent = '过关!';
+    overlaySub.textContent = '得分: ' + score + ' · 进入第 ' + (level + 1) + ' 关';
+    document.getElementById('overlay-content').className = 'win';
+    overlay.classList.add('show');
+  } else if (moves <= 0) {
+    playLoseSound();
+    overlayTitle.textContent = '失败';
+    overlaySub.textContent = '得分: ' + score + ' / ' + target;
+    document.getElementById('overlay-content').className = 'lose';
+    overlay.classList.add('show');
+    level = 0;
+  }
+}
+
+function trySwap(x1, y1, x2, y2) {
+  if (animating) return;
+  animating = true;
+
+  swapAnim = { x1: x1, y1: y1, x2: x2, y2: y2, progress: 0 };
+  animateStep(function() {
+    swapAnim.progress += 0.08;
+    return swapAnim.progress >= 1;
+  }, function() {
+    swapAnim = null;
+    swap(x1, y1, x2, y2);
+
+    if (hasMatches()) {
+      moves--;
+      updateStats();
+      playSwapSound();
+      animating = false;
+      processMatches();
+    } else {
+      playFailSound();
+      swapAnim = { x1: x2, y1: y2, x2: x1, y2: y1, progress: 0 };
+      animateStep(function() {
+        swapAnim.progress += 0.08;
+        return swapAnim.progress >= 1;
+      }, function() {
+        swapAnim = null;
+        swap(x1, y1, x2, y2);
+        animating = false;
+      });
+    }
+  });
+}
+
+function drawFruit(x, y, fruitIdx, scale, alpha) {
+  if (fruitIdx === null || fruitIdx === undefined) return;
+  ctx.save();
+  ctx.globalAlpha = (alpha !== undefined) ? alpha : 1;
+  var s = (scale !== undefined) ? scale : 1;
+  var cx = x * CELL + CELL / 2;
+  var cy = y * CELL + CELL / 2;
+  var r = CELL * 0.38 * s;
+  drawFruitShape(cx, cy, r, fruitIdx);
+  ctx.restore();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = 'rgba(13,27,42,0.95)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // grid
+  for (var y = 0; y < ROWS; y++) {
+    for (var x = 0; x < COLS; x++) {
+      ctx.fillStyle = (x + y) % 2 === 0 ? 'rgba(255,255,255,0.02)' : 'rgba(255,255,255,0.04)';
+      ctx.fillRect(x * CELL + 1, y * CELL + 1, CELL - 2, CELL - 2);
+    }
+  }
+
+  var swapping = {};
+  if (swapAnim) {
+    swapping[swapAnim.x1 + ',' + swapAnim.y1] = true;
+    swapping[swapAnim.x2 + ',' + swapAnim.y2] = true;
+    var p = swapAnim.progress;
+    var ease = p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2;
+    var dx = (swapAnim.x2 - swapAnim.x1) * ease;
+    var dy = (swapAnim.y2 - swapAnim.y1) * ease;
+    drawFruit(swapAnim.x1 + dx, swapAnim.y1 + dy, board[swapAnim.y1][swapAnim.x1], 1, 1);
+    drawFruit(swapAnim.x2 - dx, swapAnim.y2 - dy, board[swapAnim.y2][swapAnim.x2], 1, 1);
+  }
+
+  var removing = {};
+  for (var i = 0; i < removeAnims.length; i++) {
+    var a = removeAnims[i];
+    removing[a.x + ',' + a.y] = true;
+    drawFruit(a.x, a.y, a.fruit, 1 - a.progress, 1 - a.progress);
+  }
+
+  var falling = {};
+  for (var i = 0; i < fallAnims.length; i++) {
+    var a = fallAnims[i];
+    falling[a.x + ',' + a.toY] = true;
+    var ease = a.progress < 0.5 ? 2 * a.progress * a.progress : 1 - Math.pow(-2 * a.progress + 2, 2) / 2;
+    var curY = a.fromY + (a.toY - a.fromY) * ease;
+    drawFruit(a.x, curY, a.fruit, 1, 1);
+  }
+
+  for (var y = 0; y < ROWS; y++) {
+    for (var x = 0; x < COLS; x++) {
+      var key = x + ',' + y;
+      if (swapping[key] || removing[key] || falling[key]) continue;
+      if (board[y][x] !== null) drawFruit(x, y, board[y][x], 1, 1);
+    }
+  }
+
+  // selected highlight
+  if (selected) {
+    ctx.strokeStyle = 'rgba(240,192,64,0.8)';
+    ctx.lineWidth = 3;
+    ctx.strokeRect(selected.x * CELL + 3, selected.y * CELL + 3, CELL - 6, CELL - 6);
+  }
+
+  // particles
+  for (var i = particles.length - 1; i >= 0; i--) {
+    var p = particles[i];
+    p.x += p.vx; p.y += p.vy;
+    p.vy += 0.15; p.vx *= 0.97;
+    p.life--;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    var alpha = p.life / p.maxLife;
+    ctx.globalAlpha = alpha;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * alpha, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // floating texts
+  for (var i = floatingTexts.length - 1; i >= 0; i--) {
+    var f = floatingTexts[i];
+    f.life--;
+    f.y -= 0.8;
+    if (f.life <= 0) { floatingTexts.splice(i, 1); continue; }
+    ctx.globalAlpha = f.life / f.maxLife;
+    ctx.fillStyle = f.color;
+    ctx.font = 'bold 16px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function gameLoop() {
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+// Input
+var dragStart = null;
+
+canvas.addEventListener('mousedown', function(e) {
+  if (animating) return;
+  var rect = canvas.getBoundingClientRect();
+  var x = Math.floor((e.clientX - rect.left) / CELL);
+  var y = Math.floor((e.clientY - rect.top) / CELL);
+  if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return;
+  dragStart = { x: x, y: y };
+});
+
+canvas.addEventListener('mousemove', function(e) {
+  if (!dragStart || animating) return;
+  var rect = canvas.getBoundingClientRect();
+  var x = Math.floor((e.clientX - rect.left) / CELL);
+  var y = Math.floor((e.clientY - rect.top) / CELL);
+
+  if (Math.abs(x - dragStart.x) + Math.abs(y - dragStart.y) === 1) {
+    var sx = dragStart.x, sy = dragStart.y;
+    dragStart = null;
+    selected = null;
+    trySwap(sx, sy, x, y);
+  }
+});
+
+canvas.addEventListener('mouseup', function(e) {
+  if (animating) { dragStart = null; return; }
+  var rect = canvas.getBoundingClientRect();
+  var x = Math.floor((e.clientX - rect.left) / CELL);
+  var y = Math.floor((e.clientY - rect.top) / CELL);
+  if (x < 0 || x >= COLS || y < 0 || y >= ROWS) { dragStart = null; return; }
+
+  if (dragStart && dragStart.x === x && dragStart.y === y) {
+    if (selected) {
+      var dx = Math.abs(selected.x - x);
+      var dy = Math.abs(selected.y - y);
+      if (dx + dy === 1) {
+        var sx = selected.x, sy = selected.y;
+        selected = null;
+        trySwap(sx, sy, x, y);
+      } else {
+        selected = { x: x, y: y };
+      }
+    } else {
+      selected = { x: x, y: y };
+    }
+  }
+  dragStart = null;
+});
+
+canvas.addEventListener('touchstart', function(e) {
+  e.preventDefault();
+  if (animating) return;
+  var rect = canvas.getBoundingClientRect();
+  var touch = e.touches[0];
+  var x = Math.floor((touch.clientX - rect.left) / CELL);
+  var y = Math.floor((touch.clientY - rect.top) / CELL);
+  if (x < 0 || x >= COLS || y < 0 || y >= ROWS) return;
+  dragStart = { x: x, y: y };
+}, { passive: false });
+
+canvas.addEventListener('touchmove', function(e) {
+  e.preventDefault();
+  if (!dragStart || animating) return;
+  var rect = canvas.getBoundingClientRect();
+  var touch = e.touches[0];
+  var x = Math.floor((touch.clientX - rect.left) / CELL);
+  var y = Math.floor((touch.clientY - rect.top) / CELL);
+  if (Math.abs(x - dragStart.x) + Math.abs(y - dragStart.y) === 1) {
+    var sx = dragStart.x, sy = dragStart.y;
+    dragStart = null;
+    selected = null;
+    trySwap(sx, sy, x, y);
+  }
+}, { passive: false });
+
+canvas.addEventListener('touchend', function(e) {
+  e.preventDefault();
+  if (!dragStart || animating) { dragStart = null; return; }
+  var x = dragStart.x, y = dragStart.y;
+  if (selected) {
+    if (Math.abs(selected.x - x) + Math.abs(selected.y - y) === 1) {
+      var sx = selected.x, sy = selected.y;
+      selected = null;
+      trySwap(sx, sy, x, y);
+    } else {
+      selected = { x: x, y: y };
+    }
+  } else {
+    selected = { x: x, y: y };
+  }
+  dragStart = null;
+}, { passive: false });
+
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'r' || e.key === 'R') {
+    level = 0;
+    init();
+  }
+});
+
+init();
+</script>
+</body>
+</html>
